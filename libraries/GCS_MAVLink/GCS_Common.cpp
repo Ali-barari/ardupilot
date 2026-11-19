@@ -6704,6 +6704,16 @@ void GCS_MAVLINK::initialise_message_intervals_from_streamrates()
 #else
     set_mavlink_message_id_interval(MAVLINK_MSG_ID_HEARTBEAT, 1000);
 #endif
+#if APM_BUILD_TYPE(APM_BUILD_Rover)
+    // Avestec: stream ATTITUDE_QUATERNION by default at 10 Hz like the
+    // drone (AvesAID), independent of the SRx_ stream rates
+#if HAL_HIGH_LATENCY2_ENABLED
+    if (!is_high_latency_link)
+#endif
+    {
+        set_mavlink_message_id_interval(MAVLINK_MSG_ID_ATTITUDE_QUATERNION, 100);
+    }
+#endif
 }
 
 bool GCS_MAVLINK::get_default_interval_for_ap_message(const ap_message id, uint16_t &interval) const
@@ -6718,6 +6728,14 @@ bool GCS_MAVLINK::get_default_interval_for_ap_message(const ap_message id, uint1
     if (id == MSG_HIGH_LATENCY2) {
         // handle HL2 requests as a special case because HL2 is not "streamed"
         interval = 5000;
+        return true;
+    }
+#endif
+
+#if APM_BUILD_TYPE(APM_BUILD_Rover)
+    if (id == MSG_ATTITUDE_QUATERNION) {
+        // Avestec: default-on at 10 Hz, see initialise_message_intervals_from_streamrates
+        interval = 100;
         return true;
     }
 #endif
