@@ -706,6 +706,10 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     AP_SUBGROUPINFO(hill_hold, "HHC_", 59, ParametersG2, AR_HillHoldControl),
 #endif
 
+    // @Group: TIP_
+    // @Path: tip_check.cpp
+    AP_SUBGROUPINFO(tip_check, "TIP_", 63, ParametersG2, TipCheck),
+
     AP_GROUPEND
 };
 
