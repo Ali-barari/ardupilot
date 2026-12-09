@@ -4964,6 +4964,90 @@ Brakes have negligible effect (with=%0.2fm without=%0.2fm delta=%0.2fm)
                 raise NotAchievedException("wheel distance incorrect")
         self.disarm_vehicle()
 
+    def SpeedCheck(self):
+        '''check a wrong speed estimate does not drive the rover (ATC_SPEED_CHK)'''
+        model = "rover-skid"
+        self.customise_SITL_commandline([],
+                                        model=model,
+                                        defaults_filepath=self.model_defaults_filepath(model))
+        self.set_parameters({
+            "WENC_TYPE": 10,
+            "WENC_POS_Y": 0.2,
+            "WENC2_TYPE": 10,
+            "WENC2_POS_Y": -0.2,
+            "CRUISE_SPEED": 3,
+            "CRUISE_THROTTLE": 75,
+        })
+        self.reboot_sitl()
+        self.change_mode("ACRO")
+        self.wait_ready_to_arm()
+        # DCM takes GPS velocity as it comes, as the AHRS did on a real
+        # rover after falling back from the EKF while the GPS degraded
+        self.set_parameters({
+            "AHRS_EKF_TYPE": 0,
+            # the EKF variance check reads unset variances on DCM
+            "FS_EKF_THRESH": 0,
+        })
+
+        def min_output(duration, skip):
+            # lowest throttle output (either side) over duration, ignoring the first skip seconds
+            tstart = self.get_sim_time()
+            lowest = 2000
+            while self.get_sim_time_cached() - tstart < duration:
+                m = self.assert_receive_message('SERVO_OUTPUT_RAW', timeout=5)
+                if self.get_sim_time_cached() - tstart > skip:
+                    lowest = min(lowest, m.servo1_raw, m.servo3_raw)
+            return lowest
+
+        def drive_with_bad_gps(check, skip):
+            # drive forward slowly on the stick, then the GPS reports a large
+            # false velocity.  Returns the lowest output seen (below 1500 = reverse)
+            self.set_parameter("ATC_SPEED_CHK", check)
+            self.arm_vehicle()
+            self.set_rc(3, 1600)
+            self.delay_sim_time(4)
+            yaw = self.assert_receive_message('ATTITUDE', timeout=5).yaw
+            self.set_parameters({
+                "SIM_GPS_VERR_X": 8 * math.cos(yaw),
+                "SIM_GPS_VERR_Y": 8 * math.sin(yaw),
+            })
+            lowest = min_output(5, skip)
+            self.set_rc(3, 1500)
+            self.set_parameters({
+                "SIM_GPS_VERR_X": 0,
+                "SIM_GPS_VERR_Y": 0,
+            })
+            self.disarm_vehicle(force=True)
+            self.delay_sim_time(5)
+            return lowest
+
+        # check off: the controller fights the false speed and reverses
+        # the motors while the stick asks for forward
+        lowest = drive_with_bad_gps(0, 0)
+        self.progress("Check off: lowest output %u with the stick forward" % lowest)
+        if lowest > 1450:
+            raise NotAchievedException("Bad GPS did not reverse the motors with the check off (%u)" % lowest)
+
+        # check on: it trips and the stick drives the motors directly
+        self.context_collect('STATUSTEXT')
+        lowest = drive_with_bad_gps(1.0, 1)
+        self.progress("Check on: lowest output %u with the stick forward" % lowest)
+        self.wait_statustext("Speed ctrl off", check_context=True)
+        if lowest < 1500:
+            raise NotAchievedException("Motors reversed against the stick with the check on (%u)" % lowest)
+
+        # normal driving must not trip the check
+        self.context_clear_collection('STATUSTEXT')
+        self.arm_vehicle()
+        self.set_rc(3, 1800)
+        self.delay_sim_time(5)
+        self.set_rc(3, 1500)
+        self.delay_sim_time(3)
+        self.disarm_vehicle()
+        for m in self.context_collection('STATUSTEXT'):
+            if "Speed ctrl off" in m.text:
+                raise NotAchievedException("Speed check tripped during normal driving")
+
     def HillHoldControl(self):
         '''check Hill Hold Control stops the rover rolling down a slope'''
         # skid-steer model: its throttle response is closer to a real
@@ -7158,6 +7242,7 @@ Brakes have negligible effect (with=%0.2fm without=%0.2fm delta=%0.2fm)
             self.MotorTest,
             self.WheelEncoders,
             self.HillHoldControl,
+            self.SpeedCheck,
             self.DataFlashOverMAVLink,
             self.DataFlash,
             self.SkidSteer,
