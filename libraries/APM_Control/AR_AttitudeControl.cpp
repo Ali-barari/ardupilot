@@ -18,6 +18,8 @@
 #include <AP_HAL/AP_HAL.h>
 #include "AR_AttitudeControl.h"
 #include <AP_GPS/AP_GPS.h>
+#include <AP_WheelEncoder/AP_WheelEncoder.h>
+#include <GCS_MAVLink/GCS.h>
 
 // attitude control default definition
 #define AR_ATTCONTROL_STEER_ANG_P       2.00f
@@ -550,7 +552,7 @@ const AP_Param::GroupInfo AR_AttitudeControl::var_info[] = {
 
     // @Param: _BAL_LIM_TC
     // @DisplayName: Pitch control limit time constant
-    // @Description: Pitch control limit time constant to protect against falling.  Lower values limit pitch more quickly, higher values limit more slowly.  Set to 0 to disable
+    // @Description: Pitch control limit time constant to protect against falling.  Lower values limit pitch more quickly, higher values limit more slowly.  Wheel encoders configured but silent for 0.5 seconds also count as a disagreement. Set to 0 to disable
     // @Range: 0.0 5.0
     // @Increment: 0.01
     // @User: Standard
@@ -563,6 +565,15 @@ const AP_Param::GroupInfo AR_AttitudeControl::var_info[] = {
     // @Increment: 0.01
     // @User: Standard
     AP_GROUPINFO("_BAL_LIM_THR", 15, AR_AttitudeControl, _pitch_limit_throttle_thresh, AR_ATTCONTROL_PITCH_LIM_THR_THRESH),
+
+    // @Param: _SPEED_CHK
+    // @DisplayName: Speed estimate check against wheel encoders
+    // @Description: If the forward speed estimate (EKF, DCM or GPS) differs from the average wheel encoder speed by more than this for 0.2 seconds, the estimate is treated as unavailable: speed control stops and Acro passes the pilot's throttle through directly. Cleared once they agree within half this value for 2 seconds. Requires wheel encoders. Wheel encoders configured but silent for 0.5 seconds also count as a disagreement. Set to 0 to disable
+    // @Units: m/s
+    // @Range: 0 5
+    // @Increment: 0.1
+    // @User: Advanced
+    AP_GROUPINFO("_SPEED_CHK", 16, AR_AttitudeControl, _speed_check, 0),
 
     AP_GROUPEND
 };
@@ -985,14 +996,80 @@ bool AR_AttitudeControl::get_forward_speed(float &speed) const
             } else {
                 speed = -AP::gps().ground_speed();
             }
-            return true;
+            return speed_check_ok(speed);
         } else {
             return false;
         }
     }
     // calculate forward speed velocity into body frame
     speed = velocity.x*_ahrs.cos_yaw() + velocity.y*_ahrs.sin_yaw();
-    return true;
+    return speed_check_ok(speed);
+}
+
+// check the forward speed estimate against the wheel encoders.  returns false while the estimate is distrusted
+// protects against the speed controller driving full throttle against a wrong estimate (e.g. bad GPS, EKF rejecting wheel odometry)
+bool AR_AttitudeControl::speed_check_ok(float speed) const
+{
+    if (!is_positive(_speed_check)) {
+        _speed_check_tripped = false;
+        return true;
+    }
+    const AP_WheelEncoder *wenc = AP::wheelencoder();
+    if (wenc == nullptr) {
+        return true;
+    }
+
+    // average speed of the wheel encoders. encoders configured but silent for 0.5s count as a failed check
+    const uint32_t now_ms = AP_HAL::millis();
+    float wheel_speed = 0.0f;
+    uint8_t enabled = 0;
+    uint8_t count = 0;
+    for (uint8_t i = 0; i < wenc->num_sensors(); i++) {
+        if (!wenc->enabled(i)) {
+            continue;
+        }
+        enabled++;
+        if (now_ms - wenc->get_last_reading_ms(i) < 500) {
+            wheel_speed += wenc->get_rate(i) * wenc->get_wheel_radius(i);
+            count++;
+        }
+    }
+    if (enabled == 0) {
+        return true;
+    }
+    if (count > 0) {
+        wheel_speed /= count;
+    }
+
+    // trip after 0.2s above threshold (or without wheel data), clear after 2s below half threshold
+    const float err = (count > 0) ? fabsf(speed - wheel_speed) : FLT_MAX;
+    if (err > _speed_check) {
+        if (_speed_check_bad_ms == 0) {
+            _speed_check_bad_ms = now_ms;
+        }
+    } else {
+        _speed_check_bad_ms = 0;
+    }
+    if (err < 0.5f * _speed_check) {
+        if (_speed_check_good_ms == 0) {
+            _speed_check_good_ms = now_ms;
+        }
+    } else {
+        _speed_check_good_ms = 0;
+    }
+    if (!_speed_check_tripped && (_speed_check_bad_ms != 0) && (now_ms - _speed_check_bad_ms >= 200)) {
+        _speed_check_tripped = true;
+        if (count > 0) {
+            GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Speed ctrl off: est %.1f wheels %.1f m/s", (double)speed, (double)wheel_speed);
+        } else {
+            GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Speed ctrl off: no wheel data");
+        }
+    } else if (_speed_check_tripped && (_speed_check_good_ms != 0) && (now_ms - _speed_check_good_ms >= 2000)) {
+        _speed_check_tripped = false;
+        GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Speed ctrl on");
+    }
+
+    return !_speed_check_tripped;
 }
 
 float AR_AttitudeControl::get_decel_max() const

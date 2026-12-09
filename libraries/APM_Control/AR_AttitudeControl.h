@@ -156,6 +156,7 @@ private:
     AP_Float _steer_accel_max;      // steering angle acceleration max in deg/s/s
     AP_Float _steer_rate_max;       // steering rate control maximum rate in deg/s
     AP_Float _turn_lateral_G_max;   // sterring maximum lateral acceleration limit in 'G'
+    AP_Float _speed_check;          // max disagreement (m/s) between speed estimate and wheel encoders before the estimate is distrusted. 0 to disable
 
     // steering control
     uint32_t _steer_lat_accel_last_ms;  // system time of last call to lateral acceleration controller (i.e. get_steering_out_lat_accel)
@@ -172,6 +173,12 @@ private:
     bool     _throttle_limit_low;   // throttle output was limited from going too low (used to reduce i-term buildup)
     bool     _throttle_limit_high;  // throttle output was limited from going too high (used to reduce i-term buildup)
     AP_PIDInfo _throttle_speed_pid_info;   // local copy of throttle_speed controller's PID info to allow reporting of unusual FF
+
+    // speed estimate plausibility check against wheel encoders
+    bool speed_check_ok(float speed) const;
+    mutable uint32_t _speed_check_bad_ms;   // system time the disagreement first exceeded _speed_check (0 if not exceeding)
+    mutable uint32_t _speed_check_good_ms;  // system time the disagreement first fell below half of _speed_check (0 if not below)
+    mutable bool     _speed_check_tripped;  // true while the speed estimate is distrusted
 
     // balancebot pitch control
     uint32_t _balance_last_ms = 0;  // system time that get_throttle_out_from_pitch was last called
