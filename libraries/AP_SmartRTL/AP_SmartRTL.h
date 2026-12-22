@@ -85,6 +85,9 @@ public:
     // returns true if pilot's yaw input should be used to adjust vehicle's heading
     bool use_pilot_yaw(void) const;
 
+    // returns true if vehicle should switch to Hold when it arrives home (Rover only)
+    bool hold_on_arrival(void) const { return (_options.get() & int32_t(Options::HoldOnArrival)) != 0; }
+
     // parameter var table
     static const struct AP_Param::GroupInfo var_info[];
 
@@ -108,7 +111,8 @@ private:
 
     // enum for SRTL_OPTIONS parameter
     enum class Options : int32_t {
-        // bits 1 and 2 are still available, pilot yaw was mapped to bit 2 for symmetry with auto
+        // bit 1 is still available, pilot yaw was mapped to bit 2 for symmetry with auto
+        HoldOnArrival     = (1U << 0),  // Rover only
         IgnorePilotYaw    = (1U << 2),
     };
 

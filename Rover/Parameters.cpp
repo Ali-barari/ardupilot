@@ -710,6 +710,13 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     // @Path: tip_check.cpp
     AP_SUBGROUPINFO(tip_check, "TIP_", 63, ParametersG2, TipCheck),
 
+    // @Param: RTL_OPTIONS
+    // @DisplayName: RTL options
+    // @Description: Bitmask of RTL options
+    // @Bitmask: 0:Switch to Hold on arrival
+    // @User: Standard
+    AP_GROUPINFO("RTL_OPTIONS", 62, ParametersG2, rtl_options, 0),
+
     AP_GROUPEND
 };
 

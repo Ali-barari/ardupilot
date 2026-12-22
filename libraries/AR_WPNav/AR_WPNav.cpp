@@ -162,6 +162,15 @@ void AR_WPNav::update(float dt)
     // handle change in max speed
     update_speed_max();
 
+    // a vehicle already within the waypoint radius has arrived, stop pivoting.
+    // otherwise a small position error during the pivot (e.g. a lever arm or
+    // wheel slip) keeps moving the bearing to a nearby waypoint and the vehicle
+    // spins in place, because the reached check is skipped while pivoting
+    if (_pivot.active() && (_distance_to_destination <= _radius)) {
+        _pivot.deactivate();
+        _reached_destination = true;
+    }
+
     // advance target along path unless vehicle is pivoting
     if (!_pivot.active()) {
         switch (_nav_control_type) {
@@ -224,12 +233,11 @@ bool AR_WPNav::set_desired_location(const Location& destination, Location next_d
 
     update_distance_and_bearing_to_destination();
 
-    // check if vehicle should pivot if vehicle stopped at previous waypoint
-    // or journey to previous waypoint was interrupted or navigation has just started
-    if (!_fast_waypoint) {
-        _pivot.deactivate();
-        _pivot.check_activation((_reversed ? wrap_360_cd(oa_wp_bearing_cd() + 18000) : oa_wp_bearing_cd()) * 0.01, _pivot_at_next_wp);
-    }
+    // check if vehicle should pivot.  This is checked against the actual heading
+    // on every leg, including "fast" waypoints: the corner angle from the planned
+    // path can be small while the vehicle arrived well off that direction
+    _pivot.deactivate();
+    _pivot.check_activation((_reversed ? wrap_360_cd(oa_wp_bearing_cd() + 18000) : oa_wp_bearing_cd()) * 0.01, _pivot_at_next_wp);
 
     // convert origin and destination to offset from EKF origin
     Vector2f origin_NE;

@@ -5048,6 +5048,111 @@ Brakes have negligible effect (with=%0.2fm without=%0.2fm delta=%0.2fm)
             if "Speed ctrl off" in m.text:
                 raise NotAchievedException("Speed check tripped during normal driving")
 
+    def PivotReachedInRadius(self):
+        '''check a skid-steer rover does not spin in place on a waypoint inside WP_RADIUS'''
+        model = "rover-skid"
+        self.customise_SITL_commandline([],
+                                        model=model,
+                                        defaults_filepath=self.model_defaults_filepath(model))
+        self.set_parameters({
+            "WP_RADIUS": 0.3,
+            "WP_PIVOT_RATE": 120,
+            # GPS antenna 0.15 m from the turning centre, not told to the EKF:
+            # the position swings round while pivoting, like a real skid-steer
+            # with slip or a SLAM pose that lags the turn
+            "SIM_GPS_POS_X": 0.15,
+            "GPS1_POS_X": 0,
+        })
+        self.reboot_sitl()
+        self.change_mode("GUIDED")
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+
+        def rotation_over(duration):
+            # total yaw rotation (deg) over duration, and the last yaw rate (deg/s)
+            total = 0
+            last = None
+            tstart = self.get_sim_time()
+            while self.get_sim_time_cached() - tstart < duration:
+                m = self.assert_receive_message('ATTITUDE', timeout=5)
+                if last is not None:
+                    total += abs(math.degrees(m.yawspeed)) * (m.time_boot_ms - last) * 0.001
+                last = m.time_boot_ms
+            return total, abs(math.degrees(m.yawspeed))
+
+        # Auto: first waypoint 0.2 m behind (inside WP_RADIUS), second 3 m
+        # behind.  This also leaves the rover in a state where the first
+        # SmartRTL point below is inside WP_RADIUS: the leg after it must
+        # still start with a pivot
+        yaw = self.assert_receive_message('ATTITUDE', timeout=5).yaw
+        back = (-math.cos(yaw), -math.sin(yaw))
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0.2 * back[0], 0.2 * back[1], 0),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 3 * back[0], 3 * back[1], 0),
+        ])
+        p0 = self.assert_receive_message('LOCAL_POSITION_NED', timeout=5)
+        self.change_mode("AUTO")
+        line_yaw = math.degrees(math.atan2(back[1], back[0]))
+        yaw_err = None
+        along = 0
+        tstart = self.get_sim_time()
+        while self.get_sim_time_cached() - tstart < 30:
+            p = self.assert_receive_message('LOCAL_POSITION_NED', timeout=5)
+            dn = p.x - p0.x
+            de = p.y - p0.y
+            along = dn * back[0] + de * back[1]
+            if yaw_err is None and math.hypot(dn, de) > 0.3:
+                # heading when the rover starts to drive off along the line
+                yaw = math.degrees(self.assert_receive_message('ATTITUDE', timeout=5).yaw)
+                yaw_err = abs((yaw - line_yaw + 180) % 360 - 180)
+        self.progress("Auto: heading %.0f deg off the line when it drove off, %.2f m along the line" % (yaw_err, along))
+        if along < 2.5:
+            raise NotAchievedException("Auto stopped short (%.2f m)" % along)
+        self.change_mode("GUIDED")
+
+        # drive 4 m out, stop, then SmartRTL: the rover pivots ~180 deg toward
+        # the last recorded path points, which are close to where it stopped
+        self.set_parameter("SRTL_ACCURACY", 0.1)
+        home = self.mav.location()
+        out = self.offset_location_ne(home, 4, 0)
+        self.drive_to_location(out, tolerance=0.5)
+        self.delay_sim_time(5)
+        self.context_collect('STATUSTEXT')
+        self.change_mode("SMART_RTL")
+        total, rate = rotation_over(40)
+        dist = self.get_distance(home, self.mav.location())
+        self.progress("SmartRTL: rotated %.0f deg in 40 s, yaw rate at the end %.0f deg/s, %.2f m from home" %
+                      (total, rate, dist))
+        self.disarm_vehicle(force=True)
+        # the return path has two ~180 deg corners (the Auto leg and the 4 m drive);
+        # without the fix it spins for many turns or turns slowly without a pivot
+        if total > 720 or rate > 5:
+            raise NotAchievedException("SmartRTL spun in place (%.0f deg)" % total)
+        self.wait_statustext("Reached destination", check_context=True)
+
+    def RTLHoldOnArrival(self):
+        '''check RTL_OPTIONS and SRTL_OPTIONS bit 0 switch to Hold on arrival'''
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        # each option affects only its own mode
+        for (rtl_opt, srtl_opt, srtl, mode_after) in ((0, 1, False, 'RTL'),
+                                                      (1, 0, False, 'HOLD'),
+                                                      (1, 0, True, 'SMART_RTL'),
+                                                      (0, 1, True, 'HOLD')):
+            self.set_parameters({"RTL_OPTIONS": rtl_opt, "SRTL_OPTIONS": srtl_opt})
+            self.change_mode("ACRO")
+            self.set_rc(3, 1600)
+            self.wait_distance_to_home(10, 100, timeout=60)
+            self.set_rc(3, 1500)
+            self.context_collect('STATUSTEXT')
+            self.change_mode("SMART_RTL" if srtl else "RTL")
+            self.wait_statustext("Reached destination", check_context=True, timeout=120)
+            self.context_stop_collecting('STATUSTEXT')
+            self.wait_mode(mode_after, timeout=5)
+            self.delay_sim_time(2)
+            self.assert_mode(mode_after)
+        self.disarm_vehicle()
+
     def HillHoldControl(self):
         '''check Hill Hold Control stops the rover rolling down a slope'''
         # skid-steer model: its throttle response is closer to a real
@@ -7243,6 +7348,8 @@ Brakes have negligible effect (with=%0.2fm without=%0.2fm delta=%0.2fm)
             self.WheelEncoders,
             self.HillHoldControl,
             self.SpeedCheck,
+            self.PivotReachedInRadius,
+            self.RTLHoldOnArrival,
             self.DataFlashOverMAVLink,
             self.DataFlash,
             self.SkidSteer,

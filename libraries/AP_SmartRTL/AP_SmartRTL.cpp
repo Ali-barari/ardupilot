@@ -39,7 +39,7 @@ const AP_Param::GroupInfo AP_SmartRTL::var_info[] = {
     // @Param: OPTIONS
     // @DisplayName: SmartRTL options
     // @Description: Bitmask of SmartRTL options.
-    // @Bitmask: 2:Ignore pilot yaw
+    // @Bitmask: 0:Rover switch to Hold on arrival, 2:Ignore pilot yaw
     // @User: Standard
     AP_GROUPINFO("OPTIONS", 2, AP_SmartRTL, _options, 0),
 

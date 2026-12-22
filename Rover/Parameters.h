@@ -448,6 +448,9 @@ public:
     // FS GCS timeout trigger time
     AP_Float fs_gcs_timeout;
 
+    // RTL options
+    AP_Int16 rtl_options;
+
     class ModeCircle mode_circle;
 };
 
