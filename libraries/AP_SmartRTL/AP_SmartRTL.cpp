@@ -427,6 +427,7 @@ void AP_SmartRTL::routine_cleanup(uint16_t path_points_count, uint16_t path_poin
     // detect path shrinkage and reduce simplify and prune path_points_completed count
     if (_simplify.path_points_completed > path_points_completed_limit) {
         _simplify.path_points_completed = path_points_completed_limit;
+        _simplify.path_points_count = path_points_completed_limit;
     }
     if (_prune.path_points_completed > path_points_completed_limit) {
         _prune.path_points_completed = path_points_completed_limit;

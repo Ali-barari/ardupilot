@@ -5055,6 +5055,11 @@ Brakes have negligible effect (with=%0.2fm without=%0.2fm delta=%0.2fm)
                                         model=model,
                                         defaults_filepath=self.model_defaults_filepath(model))
         self.set_parameters({
+            # the skid-steer tuning from rover-skid.parm, which is overridden by
+            # rover.parm on this version
+            "ATC_STR_RAT_FF": 0.2,
+            "CRUISE_SPEED": 3,
+            "CRUISE_THROTTLE": 75,
             "WP_RADIUS": 0.3,
             "WP_PIVOT_RATE": 120,
             # GPS antenna 0.15 m from the turning centre, not told to the EKF:
