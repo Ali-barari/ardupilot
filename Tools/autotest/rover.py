@@ -5153,6 +5153,96 @@ Brakes have negligible effect (with=%0.2fm without=%0.2fm delta=%0.2fm)
             self.assert_mode(mode_after)
         self.disarm_vehicle()
 
+    def ExtNavHeightAfterOriginSet(self):
+        '''check height follows external nav when the height datum was reset by setting the origin'''
+        self.customise_SITL_commandline(["--serial5=sim:vicon:"])
+        self.set_parameters({
+            "GPS1_TYPE": 0,
+            "VISO_TYPE": 1,
+            "SERIAL5_PROTOCOL": 1,
+            "EK3_SRC2_POSXY": 6,
+            "EK3_SRC2_VELXY": 0,
+            "EK3_SRC2_POSZ": 6,
+            "EK3_SRC2_VELZ": 0,
+            "EK3_SRC2_YAW": 6,
+        })
+        self.reboot_sitl()
+        # move the barometer height away from zero before the origin is set
+        self.set_parameter("SIM_BARO_DRIFT", 0.1)
+        self.delay_sim_time(20)
+        self.set_parameter("SIM_BARO_DRIFT", 0)
+        self.context_collect('STATUSTEXT')
+        self.mav.mav.set_gps_global_origin_send(1, 1000, 1000, 1000)
+        self.wait_statustext("Field Elevation Set", check_context=True, timeout=30)
+        for i in range(2):
+            self.run_cmd(mavutil.mavlink.MAV_CMD_SET_EKF_SOURCE_SET, 2)
+            self.delay_sim_time(20)
+            vpe = self.assert_receive_message('VISION_POSITION_ESTIMATE')
+            lpos = self.assert_receive_message('LOCAL_POSITION_NED')
+            self.progress("FC z=%.2f external nav z=%.2f" % (lpos.z, vpe.z))
+            if abs(lpos.z - vpe.z) > 0.1:
+                raise NotAchievedException("Height does not follow external nav (%.2f vs %.2f)" % (lpos.z, vpe.z))
+            self.run_cmd(mavutil.mavlink.MAV_CMD_SET_EKF_SOURCE_SET, 1)
+            self.delay_sim_time(5)
+
+    def RecordedOriginHomeAtArming(self):
+        '''check origin saved with GPS is used without GPS, and home is set where the vehicle arms'''
+        self.set_parameter("AHRS_OPTIONS", 24)  # RecordOrigin, UseRecordedOriginForNonGPS
+        self.reboot_sitl()
+        self.wait_ready_to_arm()
+        origin = self.poll_message('GPS_GLOBAL_ORIGIN')
+        lat = self.get_parameter("AHRS_ORIGIN_LAT")
+        lon = self.get_parameter("AHRS_ORIGIN_LON")
+        if abs(lat - origin.latitude * 1e-7) > 1e-4 or abs(lon - origin.longitude * 1e-7) > 1e-4:
+            raise NotAchievedException("Origin not saved (%f %f)" % (lat, lon))
+
+        self.progress("Restarting without a GPS fix")
+        self.customise_SITL_commandline(["--serial5=sim:vicon:"])
+        self.set_parameters({
+            "AHRS_OPTIONS": 24,
+            "AHRS_ORIGIN_LAT": lat,
+            "AHRS_ORIGIN_LON": lon,
+            "AHRS_ORIGIN_ALT": origin.altitude * 1e-3,
+            "SIM_GPS_DISABLE": 1,
+            "ARMING_CHECK": 0,  # the GPS has no fix
+            "VISO_TYPE": 1,
+            "SERIAL5_PROTOCOL": 1,
+            "EK3_SRC2_POSXY": 6,
+            "EK3_SRC2_VELXY": 0,
+            "EK3_SRC2_POSZ": 6,
+            "EK3_SRC2_VELZ": 0,
+            "EK3_SRC2_YAW": 6,
+        })
+        self.reboot_sitl()
+        self.context_collect('STATUSTEXT')
+        self.delay_sim_time(20)
+        if self.statustext_in_collections("using recorded origin"):
+            raise NotAchievedException("Recorded origin used while the source is GPS")
+        self.run_cmd(mavutil.mavlink.MAV_CMD_SET_EKF_SOURCE_SET, 2)
+        self.wait_statustext("using recorded origin", check_context=True, timeout=30)
+        self.delay_sim_time(10)
+        self.change_mode("ACRO")
+        for i in range(2):
+            # the second time around is away from the start
+            self.arm_vehicle()
+            home = self.poll_home_position()
+            gpi = self.assert_receive_message('GLOBAL_POSITION_INT')
+            dist = self.get_distance_int(home, gpi)
+            self.progress("armed: distance to home %.2f, height above home %.2f" % (dist, gpi.relative_alt * 0.001))
+            if dist > 0.1 or abs(gpi.relative_alt) > 100:
+                raise NotAchievedException("Home not set where the vehicle armed")
+            self.set_rc(3, 1700)
+            self.wait_distance_to_home(10, 100, timeout=60)
+            self.set_rc(3, 1500)
+            self.wait_groundspeed(0, 0.1, timeout=30)
+            if i == 0:
+                self.disarm_vehicle()
+                self.delay_sim_time(3)
+        self.change_mode("RTL")
+        self.wait_statustext("Reached destination", check_context=True, timeout=120)
+        self.wait_distance_to_home(0, 3, timeout=10)
+        self.disarm_vehicle()
+
     def HillHoldControl(self):
         '''check Hill Hold Control stops the rover rolling down a slope'''
         # skid-steer model: its throttle response is closer to a real
@@ -7350,6 +7440,8 @@ Brakes have negligible effect (with=%0.2fm without=%0.2fm delta=%0.2fm)
             self.SpeedCheck,
             self.PivotReachedInRadius,
             self.RTLHoldOnArrival,
+            self.ExtNavHeightAfterOriginSet,
+            self.RecordedOriginHomeAtArming,
             self.DataFlashOverMAVLink,
             self.DataFlash,
             self.SkidSteer,

@@ -128,6 +128,11 @@ bool AP_Arming_Rover::arm(AP_Arming::Method method, const bool do_arming_checks)
         return false;
     }
 
+    // set home to where the vehicle is armed, unless home was set explicitly
+    if (!AP::ahrs().home_is_locked()) {
+        UNUSED_RESULT(rover.set_home_to_current_location(false));
+    }
+
     // Set the SmartRTL home location. If activated, SmartRTL will ultimately try to land at this point
     rover.g2.smart_rtl.set_home(true);
 

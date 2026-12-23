@@ -1019,8 +1019,17 @@ private:
         DISABLE_DCM_FALLBACK_FW=(1U<<0),
         DISABLE_DCM_FALLBACK_VTOL=(1U<<1),
         DISABLE_AIRSPEED_EKF_CHECK=(1U<<2),
+        RECORD_ORIGIN=(1U<<3),
+        USE_RECORDED_ORIGIN_FOR_NONGPS=(1U<<4),
     };
     AP_Int16 _options;
+    AP_Float _origin_lat;
+    AP_Float _origin_lon;
+    AP_Float _origin_alt;
+
+    // save the origin to, or set it from, the AHRS_ORIGIN parameters
+    void record_origin();
+    void use_recorded_origin_maybe();
     
     bool option_set(Options option) const {
         return (_options & uint16_t(option)) != 0;
